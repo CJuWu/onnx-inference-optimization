@@ -1,0 +1,17 @@
+# Deep Learning
+torch==2.16.0
+torchvision==0.29.2
+
+# ONNX Model Deployment
+onnx==1.24.0
+onnxruntime==1.32.0
+
+# Numerical Computing
+numpy==2.5.5
+
+# Image Processing
+pillow==13.0.0
+
+# Data Analysis and Visualization
+pandas==3.1.2
+matplotlib==3.11.2
