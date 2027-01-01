@@ -1,19 +1,19 @@
-# ResNet18 在笔记本 CPU 上的部署与推理性能实验
+# ResNet18 CPU 推理性能基线与图优化分析
 
 **2026-12-27　｜　onnx-inference-optimization　｜　FP32 量化前基线**
 
 ## 1　主要发现
 
-在 Ryzen 7 7730U 上，ResNet18 对同一张图片进行单样本分类。PyTorch 和 ONNX Runtime（ORT）给出的第一预测均为波斯猫。默认配置下，ORT 单次调用平均耗时从 PyTorch 的 28.284 ms 降至 11.214 ms，延迟下降 **60.35%**。
+在 Ryzen 7 7730U 上，ResNet18 对同一张图片进行单样本分类。PyTorch 和 ONNX Runtime（ORT）给出的Top-1 预测均为波斯猫。默认配置下，ORT 单次调用平均耗时从 PyTorch 的 28.284 ms 降至 11.214 ms，延迟下降 **60.35%**。
 
-下一阶段建议以 **ORT CPU、8 个算子内线程、ALL 图优化、Batch Size 1** 作为 FP32 对照。该配置在图优化单轮实验中平均耗时 10.970 ms。量化后应在同一轮重新测量 FP32，避免将不同时间的系统波动计入量化收益。
+图优化单轮测试中，**ORT CPU、8 个算子内线程、ALL 图优化、批大小 1** 的平均延迟为 10.970 ms。[INT8 量化实验](ResNet18-CPU-INT8.md)在同轮重新测量 FP32，以控制不同测试时段带来的偏差。
 
-| 研究问题 | 结果 | 证据范围 |
+| 评估项 | 结果 | 证据范围 |
 |---|---|---|
-| 转换是否保留输出？ | 1,000 个分类分数的最大绝对误差约 1.00 × 10⁻⁵ | 仅验证一张图片 |
-| 增加线程是否一直有效？ | 8 线程五轮均值最低，4 线程仅慢约 0.30 ms | 测试了 5 种线程配置 |
-| 图优化有多大收益？ | ALL 相对 DISABLE_ALL 平均延迟下降 31.26% | 固定 8 线程，单轮对比 |
-| 能否单独归因于 NCHWc？ | 暂不能。两组五轮均值仅差约 0.01 ms | 未验证禁用开关是否生效 |
+| 导出前后数值一致性 | 1,000 个分类分数的最大绝对误差约 1.00 × 10⁻⁵ | 仅验证一张图片 |
+| 算子内线程数 | 8 线程五轮均值最低，4 线程仅慢约 0.30 ms | 测试了 5 种线程配置 |
+| 图优化收益 | ALL 相对 DISABLE_ALL 平均延迟下降 31.26% | 固定 8 线程，单轮对比 |
+| NCHWc 配置对照 | 两组五轮均值仅差约 0.01 ms | 未验证禁用开关是否生效 |
 
 ## 2　环境、模型与计时方法
 
@@ -43,7 +43,7 @@ Mean 为均值，P50 为中位数，P95 为第 95 百分位。五轮汇总使用
 1. 用随机张量检查前向传播，输入 [1, 3, 224, 224]，输出 [1, 1000]。随机输入得到索引 107，仅用于验证程序能运行。
 2. 读取真实图片，执行缩放、中心裁剪、归一化并添加批次维。使用 eval() 和 inference_mode() 推理。
 3. 使用 torch.onnx.export 导出 models/onnx/resnet18.onnx。dynamo=False 触发旧导出路径弃用警告，导出成功。
-4. onnx.checker.check_model 通过。IR 8，Opset 17，输入名 input，形状 [batch_size, 3, 224, 224]，输出名 output。批次维已声明为动态，仅实测批次 1。
+4. onnx.checker.check_model 通过。IR 8，Opset 17，输入名 input，形状 [batch_size, 3, 224, 224]，输出名 output。批次维已声明为动态，本报告仅覆盖批大小 1。
 5. 对相同预处理张量比较两套引擎输出的原始分类分数（logits）。
 
 | 一致性指标 | 实测结果 |
@@ -53,7 +53,7 @@ Mean 为均值，P50 为中位数，P95 为第 95 百分位。五轮汇总使用
 | 平均绝对误差 | 1.6511987 × 10⁻⁶ |
 | 两侧 Top-1 | Persian cat，索引 283，一致 |
 
-### PyTorch 真实图片 Top-5
+### PyTorch 单图 Top-5 预测
 
 | 排名 | ImageNet 类别 | Softmax 概率 |
 |---:|---|---:|
@@ -97,7 +97,7 @@ ORT 每次调用平均节省 17.070 ms，加速比 **2.522×**。两个框架沿
 | EXTENDED | 16.448 | 16.127 | 18.425 |
 | ALL | **10.970** | **11.353** | **12.657** |
 
-ALL 相对 DISABLE_ALL 平均节省 4.988 ms，加速比 1.455×。EXTENDED 本轮慢于 BASIC，尚未重复验证。这里的 DISABLE_ALL 仅禁用 ORT 图优化，输入仍为导出后的 ONNX 图。
+ALL 相对 DISABLE_ALL 平均节省 4.988 ms，加速比 1.455×。EXTENDED 本轮慢于 BASIC，尚未重复验证。DISABLE_ALL 仅禁用 ORT 图优化，输入仍为导出后的 ONNX 图。
 
 另用 ALL 生成 models/optimized/resnet18_optimized.onnx，按节点的 op_type 计数。
 
@@ -117,7 +117,7 @@ ALL 相对 DISABLE_ALL 平均节省 4.988 ms，加速比 1.455×。EXTENDED 本�
 
 序列化警告显示 NchwcTransformer 已启用，优化图可能包含硬件专属变换。保留原始 ONNX 文件供迁移和量化使用，优化图限当前环境分析。
 
-## 7　NCHWc 布局对照的证据边界
+## 7　NCHWc 配置对照与归因限制
 
 | 组名（8 线程） | 初测 Mean | 初测 P95 | 五轮均值 | 轮间标准差 |
 |---|---:|---:|---:|---:|
@@ -125,41 +125,41 @@ ALL 相对 DISABLE_ALL 平均节省 4.988 ms，加速比 1.455×。EXTENDED 本�
 | ALL_DEFAULT | 10.796 | 11.486 | 11.381 | 0.319 |
 | ALL_NO_NCHWC | 10.454 | 11.210 | 11.391 | 0.073 |
 
-初测中第三组比默认组低 3.17%，复测中反而高约 0.09%。五轮中的差值方向并不一致。
+相对默认组，`ALL_NO_NCHWC` 的平均延迟在初测中低 3.17%，在五轮复测中高约 0.09%。五轮中的差值方向并不一致。
 
-**实验修正**　脚本尝试设置 session.disable_nchwc=1，但没有验证运行时是否识别该键，也没有分别保存两组优化图。ALL_NO_NCHWC 仅为实验组名。现有记录支持“两组均值接近”，无法证明关闭 NCHWc 会改善稳定性，也无法证明 NCHWc 对性能没有影响。
+脚本将 `session.disable_nchwc` 设为 `1`，未验证运行时对该键的支持，也未分别保存两组优化图。`ALL_NO_NCHWC` 仅标识实验配置。现有数据无法将延迟或波动差异归因于 NCHWc。
 
 复验时应在相同条件下分别保存优化图，对比节点域、类型、属性及 ReorderOutput，并验证输出一致性。确认两组确有预期的布局差异后，再对性能差异作归因。
 
-## 8　复现与下一阶段
+## 8　复现命令
 
-在项目根目录的已激活虚拟环境中执行。保留原始图片及相同权重。脚本名沿用本次实验，运行前备份已有的模型和结果文件。
+以下命令使用仓库根目录作为工作目录，依赖环境见[项目说明](../README.md)。导出和分析脚本可能覆盖同名模型文件，复现前需备份已有结果。
 
 ```cmd
 REM 检查依赖，使用真实图片运行 PyTorch
-python check_env.py
-python first_model.py
+python scripts/check_env.py
+python scripts/first_model.py
 
 REM 导出模型、检查结构、对比数值
-python export_onnx.py
-python check_onnx.py
-python compare_inference.py
+python scripts/export_onnx.py
+python scripts/check_onnx.py
+python scripts/compare_inference.py
 
 REM 比较两种引擎，依次完成线程初测和复测
-python benchmark.py
-python thread_benchmark.py
-python thread_benchmark_v2.py
+python benchmarks/benchmark.py
+python benchmarks/thread_benchmark.py
+python benchmarks/thread_benchmark_v2.py
 
 REM 比较图优化等级并检查优化图
-python graph_optimization_benchmark.py
-python inspect_optimized_graph.py
+python benchmarks/graph_optimization_benchmark.py
+python analysis/inspect_optimized_graph.py
 
 REM 复现原布局实验，仅用于核查历史结果
-python nchwc_experiment.py
-python nchwc_benchmark_v2.py
+python analysis/nchwc_experiment.py
+python analysis/nchwc_benchmark_v2.py
 ```
 
-**进入 INT8 前**　保留 FP32 原模型，固定预处理、线程数和计时范围。准备与实际应用接近的校准图片，另留独立评估集。无标签时只报告与 FP32 的预测一致率，有匹配的真实标签后再报告准确率。同步记录模型体积、延迟分布和吞吐量。INT8、不同批次、C++ 与 GPU 测试均未计入本报告。
+本报告仅覆盖 Python FP32 单图推理。静态量化、批处理和预测一致性结果见 [INT8 评估](ResNet18-CPU-INT8.md)，Windows 原生推理程序见 [C++ 部署说明](../cpp/README.md)。
 
 ## 附录 A　线程复测逐轮数据
 

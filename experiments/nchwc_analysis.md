@@ -1,36 +1,22 @@
+# ResNet18 CPU 推理的 NCHWc 配置对照
 
-# NCHWc 优化对照实验
+在 AMD Ryzen 7 7730U 上，两组配置的平均推理延迟相差 0.010 ms（约 0.088%）。实验未验证运行时配置项是否改变实际布局，因此无法据此判断 NCHWc 对性能的影响。
 
-## 1. 实验环境
+## 实验配置
 
-- CPU: AMD Ryzen 7 7730U
-- Model: ResNet18
-- Runtime: ONNX Runtime
-- Batch Size: 1
-- Intra-op Threads: 8
-- Warmup: 30
-- Runs per Round: 200
-- Repeats: 5
+[复测脚本](../analysis/nchwc_benchmark_v2.py)使用 ONNX Runtime CPU、ResNet18 FP32、批大小 1、8 个算子内线程和 ALL 图优化。共执行 5 轮，每轮随机排列两组的测试顺序。每组每轮预热 30 次、计时 200 次。
 
-## 2. 实验结果
+默认组使用 ORT 默认布局配置。对照组额外设置 `session.disable_nchwc=1`，以 `ALL_NO_NCHWC` 标识。
 
-| Configuration | Mean (ms) | Std (ms) |
+## 单图推理延迟
+
+| 配置 | 五轮均值（ms） | 轮间标准差（ms） |
 | ------------- | --------: | -------: |
 | ALL_DEFAULT   |    11.381 |    0.319 |
 | ALL_NO_NCHWC  |    11.391 |    0.073 |
 
-## 3. 实验结论
+对照组的轮间标准差较小，但两组逐轮均值的差值方向不一致。逐轮数据见 [FP32 实验报告附录 B](ResNet18-CPU-FP32.md)。
 
-两种配置的平均推理延迟几乎相同，
-差异约为 0.088%。
+## 归因限制
 
-禁用 NCHWc 的配置在本次实验中
-表现出更小的轮次间波动。
-
-当前证据不足以证明禁用 NCHWc
-具有稳定的性能优势。
-
-## 4. 后续工作
-
-在不同模型、Batch Size 和 CPU 环境下
-继续验证 NCHWc 的适用性。
+本次实验未分别保存两组优化图。复验需先核实运行时对配置项的支持，再比较节点域、算子类型、属性和布局重排节点，并检查输出一致性。确认实际布局差异后，才能评估其对延迟和波动的影响。
