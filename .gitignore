@@ -93,3 +93,8 @@ dist/
 # ==========================================
 *.tmp
 *.bak
+
+# Local project notes
+/AGENTS.md
+/PROGRESS.md
+/ROADMAP.md
